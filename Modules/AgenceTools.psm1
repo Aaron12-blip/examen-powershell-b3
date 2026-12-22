@@ -44,6 +44,75 @@ function Write-AgenceLog {
     }
 }
 
+function Test-AgenceIPv4 {
+    <#
+    .SYNOPSIS
+        Indique si un texte est une adresse IPv4 correcte (exemple : 172.18.96.2).
+    .PARAMETER Address
+        Texte à vérifier.
+    .EXAMPLE
+        Test-AgenceIPv4 -Address 172.18.96.2
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Address
+    )
+
+    $ip = $Address -as [ipaddress]
+    return ($null -ne $ip -and $ip.AddressFamily -eq 'InterNetwork' -and $ip.ToString() -eq $Address)
+}
+
+function Import-AgenceCsv {
+    <#
+    .SYNOPSIS
+        Lit un fichier CSV et vérifie que les colonnes attendues sont présentes.
+    .DESCRIPTION
+        S'arrête si une colonne manque. Une ligne incomplète est journalisée puis ignorée.
+    .PARAMETER Path
+        Chemin du fichier CSV.
+    .PARAMETER Column
+        Noms des colonnes obligatoires.
+    .EXAMPLE
+        Import-AgenceCsv -Path .\Data\serveurs.csv -Column Nom, IP
+    #>
+    [CmdletBinding()]
+    [OutputType([PSCustomObject])]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateScript({ Test-Path -Path $_ -PathType Leaf })]
+        [string]$Path,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string[]]$Column
+    )
+
+    $fichier = Split-Path -Path $Path -Leaf
+    try {
+        $lignes = @(Import-Csv -Path $Path -Encoding UTF8 -ErrorAction Stop)
+        if ($lignes.Count -eq 0) { throw 'le fichier est vide' }
+
+        $manquantes = $Column | Where-Object { $_ -notin $lignes[0].PSObject.Properties.Name }
+        if ($manquantes) { throw "colonne(s) absente(s) : $($manquantes -join ', ')" }
+    }
+    catch {
+        throw "Lecture de $fichier impossible : $($_.Exception.Message)"
+    }
+
+    $numero = 1
+    foreach ($ligne in $lignes) {
+        $numero++
+        $vides = $Column | Where-Object { [string]::IsNullOrWhiteSpace($ligne.$_) }
+        if ($vides) {
+            Write-AgenceLog -Message "$fichier, ligne $numero ignorée : $($vides -join ', ') vide" -Level ALERTE
+        }
+        else { $ligne }
+    }
+}
+
 # ---------------------------------------------------------------------------
 # Mission 1 : validation de l'environnement
 # ---------------------------------------------------------------------------
@@ -82,7 +151,7 @@ function Get-AgenceConfig {
         $manquantes = $cles | Where-Object { [string]::IsNullOrWhiteSpace([string]$config.$_) }
         if ($manquantes) { throw "clé(s) absente(s) ou vide(s) : $($manquantes -join ', ')" }
 
-        if (-not ($config.DomainControllerIP -as [ipaddress])) {
+        if (-not (Test-AgenceIPv4 -Address $config.DomainControllerIP)) {
             throw "DomainControllerIP n'est pas une adresse IP valide ($($config.DomainControllerIP))"
         }
         if (($config.DiskWarningThresholdGB -as [int]) -lt 1) {
@@ -180,7 +249,7 @@ function Connect-AgenceDomain {
     [OutputType([CimSession])]
     param(
         [Parameter(Mandatory = $true)]
-        [ValidateScript({ $_ -as [ipaddress] })]
+        [ValidateScript({ Test-AgenceIPv4 -Address $_ })]
         [string]$Server,
 
         [Parameter(Mandatory = $true)]
@@ -213,5 +282,214 @@ function Connect-AgenceDomain {
     }
     catch {
         throw "Ouverture de la CimSession impossible vers $Server : $($_.Exception.Message)"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Mission 2 : création des comptes et des enregistrements DNS
+# ---------------------------------------------------------------------------
+
+function New-AgencePassword {
+    <#
+    .SYNOPSIS
+        Génère un mot de passe temporaire complexe et aléatoire.
+    .PARAMETER Length
+        Longueur du mot de passe (16 par défaut).
+    .EXAMPLE
+        $motDePasse = New-AgencePassword -Length 16
+    #>
+    [CmdletBinding()]
+    [OutputType([securestring])]
+    param(
+        [ValidateRange(12, 64)]
+        [int]$Length = 16
+    )
+
+    Add-Type -AssemblyName System.Web -ErrorAction Stop
+    # On recommence jusqu'à avoir une majuscule, une minuscule et un chiffre (3 symboles sont déjà imposés)
+    do { $texte = [System.Web.Security.Membership]::GeneratePassword($Length, 3) }
+    until ($texte -cmatch '[A-Z]' -and $texte -cmatch '[a-z]' -and $texte -match '[0-9]')
+
+    $motDePasse = New-Object -TypeName System.Security.SecureString
+    foreach ($caractere in $texte.ToCharArray()) { $motDePasse.AppendChar($caractere) }
+    return $motDePasse
+}
+
+function New-AgenceUsers {
+    <#
+    .SYNOPSIS
+        Crée les unités d'organisation et les comptes des employés de l'agence.
+    .DESCRIPTION
+        Une OU est créée par département. Les OU et les comptes déjà présents sont laissés tels quels.
+        Les mots de passe temporaires sont enregistrés dans un fichier XML chiffré, lisible
+        uniquement par l'utilisateur qui a lancé le script, sur le même poste.
+    .PARAMETER CsvPath
+        Fichier des employés (colonnes Prenom, Nom, Departement, Titre).
+    .PARAMETER DomainName
+        Nom DNS du domaine.
+    .PARAMETER DomainDN
+        Nom LDAP du domaine.
+    .PARAMETER Server
+        Adresse IP du contrôleur de domaine.
+    .PARAMETER Credential
+        Identifiants d'administration du domaine.
+    .PARAMETER OutputDirectory
+        Dossier où enregistrer les mots de passe temporaires chiffrés.
+    .EXAMPLE
+        New-AgenceUsers -CsvPath .\Data\employes.csv -DomainName lab.local -DomainDN 'DC=lab,DC=local' -Server 172.18.96.2 -Credential $cred -OutputDirectory .\Reports -WhatIf
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateScript({ Test-Path -Path $_ -PathType Leaf })]
+        [string]$CsvPath,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$DomainName,
+
+        [Parameter(Mandatory = $true)]
+        [ValidatePattern('^DC=')]
+        [string]$DomainDN,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateScript({ Test-AgenceIPv4 -Address $_ })]
+        [string]$Server,
+
+        [Parameter(Mandatory = $true)]
+        [PSCredential]$Credential,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateScript({ Test-Path -Path $_ -PathType Container })]
+        [string]$OutputDirectory
+    )
+
+    $ad = @{ Server = $Server; Credential = $Credential; ErrorAction = 'Stop' }
+    $employes = @(Import-AgenceCsv -Path $CsvPath -Column 'Prenom', 'Nom', 'Departement', 'Titre')
+    $nouveaux = @()
+
+    try {
+        # 1. Une OU par département
+        foreach ($departement in ($employes.Departement | Sort-Object -Unique)) {
+            try {
+                $filtre = "Name -eq '$($departement -replace "'", "''")'"
+                if (Get-ADOrganizationalUnit -Filter $filtre -SearchBase $DomainDN -SearchScope OneLevel @ad) {
+                    Write-AgenceLog -Message "OU $departement : existe déjà"
+                }
+                elseif ($PSCmdlet.ShouldProcess("OU=$departement,$DomainDN", 'Créer une OU')) {
+                    New-ADOrganizationalUnit -Name $departement -Path $DomainDN @ad
+                    Write-AgenceLog -Message "OU $departement : créée" -Level OK
+                }
+            }
+            catch {
+                Write-AgenceLog -Message "OU $departement : $($_.Exception.Message)" -Level ERREUR
+            }
+        }
+
+        # 2. Un compte par employé
+        foreach ($employe in $employes) {
+            # pnom : initiale du prénom + nom, sans accent ni espace, 20 caractères maximum
+            $sam = ($employe.Prenom.Trim().Substring(0, 1) + $employe.Nom).Normalize('FormD') -replace '[^a-zA-Z0-9]', ''
+            $sam = $sam.Substring(0, [Math]::Min(20, $sam.Length)).ToLower()
+
+            try {
+                if (Get-ADUser -Filter "SamAccountName -eq '$sam'" @ad) {
+                    Write-AgenceLog -Message "Utilisateur $sam : existe déjà"
+                }
+                elseif ($PSCmdlet.ShouldProcess("$sam (OU $($employe.Departement))", 'Créer un utilisateur')) {
+                    $motDePasse = New-AgencePassword
+                    $compte = @{
+                        Name                  = "$($employe.Prenom) $($employe.Nom)"
+                        DisplayName           = "$($employe.Prenom) $($employe.Nom)"
+                        GivenName             = $employe.Prenom
+                        Surname               = $employe.Nom
+                        SamAccountName        = $sam
+                        UserPrincipalName     = "$sam@$DomainName"
+                        Department            = $employe.Departement
+                        Title                 = $employe.Titre
+                        Path                  = "OU=$($employe.Departement),$DomainDN"
+                        AccountPassword       = $motDePasse
+                        ChangePasswordAtLogon = $true
+                        Enabled               = $true
+                    }
+                    New-ADUser @compte @ad
+                    $nouveaux += New-Object -TypeName PSCredential -ArgumentList "$sam@$DomainName", $motDePasse
+                    Write-AgenceLog -Message "Utilisateur $sam : créé" -Level OK
+                }
+            }
+            catch {
+                Write-AgenceLog -Message "Utilisateur $sam : $($_.Exception.Message)" -Level ERREUR
+            }
+        }
+    }
+    finally {
+        # Les mots de passe des comptes créés sont toujours sauvegardés, même après une erreur
+        if ($nouveaux) {
+            $fichier = Join-Path -Path $OutputDirectory -ChildPath "MotsDePasse_$(Get-Date -Format 'yyyyMMdd_HHmmss').xml"
+            $nouveaux | Export-Clixml -Path $fichier -ErrorAction Stop
+            Write-AgenceLog -Message "Mots de passe temporaires (chiffrés) : $fichier" -Level OK
+        }
+    }
+}
+
+function Add-AgenceDnsRecords {
+    <#
+    .SYNOPSIS
+        Crée les enregistrements DNS de type A des serveurs de l'agence.
+    .DESCRIPTION
+        Un enregistrement déjà présent n'est pas recréé. S'il existe avec une autre adresse,
+        une alerte est affichée et rien n'est modifié.
+    .PARAMETER CsvPath
+        Fichier des serveurs (colonnes Nom, IP).
+    .PARAMETER ZoneName
+        Zone DNS à compléter.
+    .PARAMETER CimSession
+        Session ouverte vers le serveur DNS.
+    .EXAMPLE
+        Add-AgenceDnsRecords -CsvPath .\Data\serveurs.csv -ZoneName lab.local -CimSession $session -WhatIf
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateScript({ Test-Path -Path $_ -PathType Leaf })]
+        [string]$CsvPath,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$ZoneName,
+
+        [Parameter(Mandatory = $true)]
+        [CimSession]$CimSession
+    )
+
+    $serveurs = @(Import-AgenceCsv -Path $CsvPath -Column 'Nom', 'IP')
+    try {
+        $existants = @(Get-DnsServerResourceRecord -ZoneName $ZoneName -RRType A -CimSession $CimSession -ErrorAction Stop)
+    }
+    catch {
+        throw "Lecture de la zone DNS $ZoneName impossible : $($_.Exception.Message)"
+    }
+
+    foreach ($serveur in $serveurs) {
+        try {
+            if (-not (Test-AgenceIPv4 -Address $serveur.IP)) { throw "adresse IP invalide ($($serveur.IP))" }
+
+            $adresses = @($existants | Where-Object { $_.HostName -eq $serveur.Nom } |
+                          ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString })
+
+            if ($adresses -contains $serveur.IP) {
+                Write-AgenceLog -Message "DNS $($serveur.Nom) -> $($serveur.IP) : existe déjà"
+            }
+            elseif ($adresses) {
+                Write-AgenceLog -Message "DNS $($serveur.Nom) : existe avec une autre adresse ($($adresses -join ', ')), non modifié" -Level ALERTE
+            }
+            elseif ($PSCmdlet.ShouldProcess("$($serveur.Nom).$ZoneName -> $($serveur.IP)", 'Créer un enregistrement A')) {
+                Add-DnsServerResourceRecordA -Name $serveur.Nom -IPv4Address $serveur.IP -ZoneName $ZoneName -CimSession $CimSession -ErrorAction Stop
+                Write-AgenceLog -Message "DNS $($serveur.Nom) -> $($serveur.IP) : créé" -Level OK
+            }
+        }
+        catch {
+            Write-AgenceLog -Message "DNS $($serveur.Nom) : $($_.Exception.Message)" -Level ERREUR
+        }
     }
 }

@@ -1,4 +1,5 @@
 ﻿#Requires -Version 5.1
+#Requires -PSEdition Desktop
 <#
 .SYNOPSIS
     Déploie et contrôle l'infrastructure d'une nouvelle agence (Active Directory, DNS, audit).
@@ -9,8 +10,11 @@
     Chemin du fichier de configuration (config.json à côté du script par défaut).
 .EXAMPLE
     .\Main.ps1
+.EXAMPLE
+    .\Main.ps1 -WhatIf
+    Simulation : affiche les créations prévues sans rien modifier.
 #>
-[CmdletBinding()]
+[CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [ValidateNotNullOrEmpty()]
     [string]$ConfigPath = (Join-Path -Path $PSScriptRoot -ChildPath 'config.json')
@@ -24,11 +28,23 @@ try {
     $config     = Get-AgenceConfig -Path $ConfigPath
     $credential = Get-AgenceCredential -Path $config.CredentialFile
     $session    = Connect-AgenceDomain -Server $config.DomainControllerIP -DomainName $config.DomainName -Credential $credential
+
+    # Mission 2 : comptes Active Directory et enregistrements DNS
+    $parametresUtilisateurs = @{
+        CsvPath         = $config.CsvEmployes
+        DomainName      = $config.DomainName
+        DomainDN        = $config.DomainDN
+        Server          = $config.DomainControllerIP
+        Credential      = $credential
+        OutputDirectory = $config.ReportDirectory
+    }
+    New-AgenceUsers @parametresUtilisateurs -WhatIf:$WhatIfPreference
+    Add-AgenceDnsRecords -CsvPath $config.CsvServeurs -ZoneName $config.DomainName -CimSession $session -WhatIf:$WhatIfPreference
 }
 catch {
     Write-Host "ERREUR : $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
 finally {
-    if ($session) { Remove-CimSession -CimSession $session }
+    if ($session) { Remove-CimSession -CimSession $session -WhatIf:$false }
 }
