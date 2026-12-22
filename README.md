@@ -57,6 +57,8 @@ Au premier lancement, le script demande le compte administrateur du domaine (exe
 
 Si un prérequis manque, le script affiche l'erreur et s'arrête avec le code `1`. On peut le relancer sans risque : ce qui existe déjà n'est pas recréé.
 
+Le contrôle d'un serveur éteint prend environ une minute : c'est le délai d'attente de `Test-NetConnection`.
+
 ## Fonctions principales
 
 | Fonction | Rôle |
