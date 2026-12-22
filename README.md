@@ -25,7 +25,7 @@ Les dossiers `Logs/` (journal) et `Reports/` (rapports) sont créés par l'outil
 
 Commandes à lancer une seule fois, dans **Windows PowerShell 5.1 en administrateur**, sur le poste Windows 11.
 
-**1. Outils RSAT** (modules ActiveDirectory et DnsServer, connexion Internet nécessaire, cela peut prendre plusieurs minutes) :
+**1. Outils RSAT** (modules ActiveDirectory et DnsServer, connexion Internet nécessaire, compter jusqu'à 20 minutes par outil) :
 
 ```powershell
 Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0
