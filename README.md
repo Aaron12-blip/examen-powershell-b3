@@ -49,12 +49,14 @@ Sur Windows Server, WinRM est déjà actif par défaut (sinon : `Enable-PSRemoti
 # Autoriser les scripts dans cette fenêtre seulement
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
-.\Main.ps1 -WhatIf                         # simulation : rien n'est modifié
+.\Main.ps1 -WhatIf                         # simulation : rien n'est créé dans AD ni dans le DNS
 .\Main.ps1                                 # exécution complète
 .\Main.ps1 -ConfigPath C:\Autre\config.json   # autre configuration
 ```
 
 Au premier lancement, le script demande le compte administrateur du domaine (exemple : `LAB\Administrator`) et propose de l'enregistrer.
+
+Les chemins de `config.json` qui commencent par `.\` partent du dossier du projet.
 
 Si un prérequis manque, le script affiche l'erreur et s'arrête avec le code `1`. On peut le relancer sans risque : ce qui existe déjà n'est pas recréé.
 
@@ -113,19 +115,20 @@ Tests faits avec deux machines virtuelles : `DC01` (Windows Server 2022, domaine
 
 ![Erreurs](Captures/05-arret-sur-erreur.png)
 
-## Limite connue
+## Limites connues
 
-Deux employés qui ont la même initiale et le même nom donnent le même identifiant (`pnom`). Le second est alors considéré comme déjà existant et n'est pas créé : il faut le créer à la main.
+- Deux employés qui ont la même initiale et le même nom donnent le même identifiant (`pnom`). Le second est alors considéré comme déjà existant et n'est pas créé : il faut le créer à la main.
+- Un nom avec une apostrophe, ou un identifiant de plus de 20 caractères, n'est pas géré : l'erreur est écrite dans le journal et le script passe au suivant.
 
 ## Sécurité
 
 - Aucun mot de passe n'est écrit dans le code, le journal ou le dépôt.
 - Les identifiants sont enregistrés avec `Export-Clixml` : le fichier est chiffré et lisible seulement par le même utilisateur, sur le même poste.
-- Chaque nouvel employé reçoit un mot de passe aléatoire différent, à changer à la première connexion. Ils sont enregistrés, chiffrés, dans `Reports/MotsDePasse_*.xml`. Pour les lire :
+- Chaque nouvel employé reçoit un mot de passe aléatoire différent, à changer à la première connexion. Il est enregistré, chiffré, dans `Reports/MotDePasse_<identifiant>.xml`. Pour le lire :
 
 ```powershell
-Import-Clixml .\Reports\MotsDePasse_<date>.xml |
-    Select-Object UserName, @{ n = 'MotDePasse'; e = { $_.GetNetworkCredential().Password } }
+$compte = Import-Clixml .\Reports\MotDePasse_hdavid.xml
+$compte.GetNetworkCredential().Password
 ```
 
 - Ces fichiers `.xml` sont exclus du dépôt par `.gitignore`. Il faut les supprimer une fois les mots de passe transmis.
