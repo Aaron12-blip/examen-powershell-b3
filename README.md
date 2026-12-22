@@ -1,0 +1,100 @@
+# Outil de déploiement d'agence (PowerShell)
+
+Examen pratique PowerShell, Bachelor 3 - Aaron Chatiron.
+
+Cet outil se lance depuis un poste Windows 11 **hors domaine**. Il fait trois choses, dans cet ordre :
+
+1. **Vérifier** la configuration, les identifiants et l'accès au contrôleur de domaine.
+2. **Créer** les OU et les comptes dans Active Directory, puis les enregistrements DNS des serveurs.
+3. **Contrôler** le réseau et les serveurs, puis enregistrer un rapport CSV.
+
+## Contenu du dépôt
+
+| Fichier | Rôle |
+|---|---|
+| `Main.ps1` | Script principal : il appelle les fonctions dans l'ordre |
+| `Modules/AgenceTools.psm1` | Toutes les fonctions |
+| `config.json` | Paramètres : adresse du DC, domaine, chemins, seuil disque |
+| `Data/employes.csv` | Employés à créer |
+| `Data/serveurs.csv` | Serveurs à déclarer dans le DNS et à contrôler |
+
+Les dossiers `Logs/` (journal) et `Reports/` (rapports) sont créés par l'outil et ne sont pas dans Git.
+
+## Prérequis
+
+Commandes à lancer une seule fois, dans **Windows PowerShell 5.1 en administrateur**, sur le poste Windows 11.
+
+**1. Outils RSAT** (modules ActiveDirectory et DnsServer, connexion Internet nécessaire) :
+
+```powershell
+Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0
+Add-WindowsCapability -Online -Name Rsat.Dns.Tools~~~~0.0.1.0
+```
+
+**2. WinRM et TrustedHosts.** Le poste n'est pas dans le domaine : il doit donc déclarer les serveurs comme machines de confiance.
+
+```powershell
+Start-Service WinRM
+Set-Item WSMan:\localhost\Client\TrustedHosts -Value '172.18.96.2,172.18.96.20,172.18.96.21'
+```
+
+Sur Windows Server, WinRM est déjà actif par défaut (sinon : `Enable-PSRemoting -Force`).
+
+**3. Adapter `config.json` et `Data/serveurs.csv`** si vos adresses IP sont différentes.
+
+## Utilisation
+
+```powershell
+# Autoriser les scripts dans cette fenêtre seulement
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+
+.\Main.ps1 -WhatIf                         # simulation : rien n'est modifié
+.\Main.ps1                                 # exécution complète
+.\Main.ps1 -ConfigPath C:\Autre\config.json   # autre configuration
+```
+
+Au premier lancement, le script demande le compte administrateur du domaine (exemple : `LAB\Administrator`) et propose de l'enregistrer.
+
+Si un prérequis manque, le script affiche l'erreur et s'arrête avec le code `1`. On peut le relancer sans risque : ce qui existe déjà n'est pas recréé.
+
+## Fonctions principales
+
+| Fonction | Rôle |
+|---|---|
+| `Get-AgenceConfig` | Lit et vérifie `config.json` et les CSV, crée le dossier des rapports |
+| `Get-AgenceCredential` | Importe les identifiants chiffrés, ou les demande |
+| `Connect-AgenceDomain` | Teste Active Directory et ouvre la CimSession |
+| `New-AgenceUsers` | Crée les OU et les comptes (`-WhatIf` possible) |
+| `Add-AgenceDnsRecords` | Crée les enregistrements A (`-WhatIf` possible) |
+| `Invoke-AgenceAudit` | Teste DNS, ping, ports, disque et services, puis crée le rapport |
+
+L'aide de chaque fonction s'affiche avec `Get-Help` :
+
+```powershell
+Import-Module .\Modules\AgenceTools.psm1
+Get-Help New-AgenceUsers -Full
+```
+
+## Statuts du rapport
+
+Le rapport `Audit_Agence_AAAAMMJJ_HHmm.csv` utilise le point-virgule et s'ouvre directement dans Excel.
+
+| Statut | Signification |
+|---|---|
+| `OK` | Tout est normal |
+| `ALERTE` | DNS incorrect, WinRM fermé, service arrêté ou espace libre sur C: sous le seuil |
+| `INJOIGNABLE` | Ni ping, ni WinRM |
+| `ERREUR` | Le contrôle n'a pas pu aller au bout (détail dans le journal) |
+
+## Sécurité
+
+- Aucun mot de passe n'est écrit dans le code, le journal ou le dépôt.
+- Les identifiants sont enregistrés avec `Export-Clixml` : le fichier est chiffré et lisible seulement par le même utilisateur, sur le même poste.
+- Chaque nouvel employé reçoit un mot de passe aléatoire différent, à changer à la première connexion. Ils sont enregistrés, chiffrés, dans `Reports/MotsDePasse_*.xml`. Pour les lire :
+
+```powershell
+Import-Clixml .\Reports\MotsDePasse_<date>.xml |
+    Select-Object UserName, @{ n = 'MotDePasse'; e = { $_.GetNetworkCredential().Password } }
+```
+
+- Ces fichiers `.xml` sont exclus du dépôt par `.gitignore`. Il faut les supprimer une fois les mots de passe transmis.
