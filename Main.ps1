@@ -40,6 +40,20 @@ try {
     }
     New-AgenceUsers @parametresUtilisateurs -WhatIf:$WhatIfPreference
     Add-AgenceDnsRecords -CsvPath $config.CsvServeurs -ZoneName $config.DomainName -CimSession $session -WhatIf:$WhatIfPreference
+
+    # Mission 3 : audit et rapport (inutile pendant une simulation)
+    if (-not $WhatIfPreference) {
+        $parametresAudit = @{
+            CsvPath                = $config.CsvServeurs
+            DomainName             = $config.DomainName
+            DomainControllerIP     = $config.DomainControllerIP
+            Credential             = $credential
+            ReportDirectory        = $config.ReportDirectory
+            DiskWarningThresholdGB = $config.DiskWarningThresholdGB
+        }
+        Invoke-AgenceAudit @parametresAudit |
+            Format-Table -Property Serveur, IP, DNS, Ping, WinRM, RDP, DisqueLibreGo, StatutDisque, ServiceDNS, ServiceNTDS, Statut -AutoSize
+    }
 }
 catch {
     Write-Host "ERREUR : $($_.Exception.Message)" -ForegroundColor Red
