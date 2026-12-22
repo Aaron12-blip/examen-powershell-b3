@@ -25,7 +25,7 @@ Les dossiers `Logs/` (journal) et `Reports/` (rapports) sont créés par l'outil
 
 Commandes à lancer une seule fois, dans **Windows PowerShell 5.1 en administrateur**, sur le poste Windows 11.
 
-**1. Outils RSAT** (modules ActiveDirectory et DnsServer, connexion Internet nécessaire, compter jusqu'à 20 minutes par outil) :
+**1. Outils RSAT** (modules ActiveDirectory et DnsServer, connexion Internet nécessaire, compter jusqu'à 25 minutes par outil) :
 
 ```powershell
 Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0
@@ -119,6 +119,7 @@ Tests faits avec deux machines virtuelles : `DC01` (Windows Server 2022, domaine
 
 - Deux employés qui ont la même initiale et le même nom donnent le même identifiant (`pnom`). Le second est alors considéré comme déjà existant et n'est pas créé : il faut le créer à la main.
 - Un nom avec une apostrophe, ou un identifiant de plus de 20 caractères, n'est pas géré : l'erreur est écrite dans le journal et le script passe au suivant.
+- Les accents sont gardés dans l'identifiant : `Éloïse De Alméida` donne `édealméida`. Active Directory l'accepte.
 
 ## Sécurité
 
