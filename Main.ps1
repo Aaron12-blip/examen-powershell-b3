@@ -56,7 +56,10 @@ try {
     }
 }
 catch {
-    Write-Host "ERREUR : $($_.Exception.Message)" -ForegroundColor Red
+    if (Get-Command -Name Write-AgenceLog -ErrorAction SilentlyContinue) {
+        Write-AgenceLog -Message $_.Exception.Message -Level ERREUR
+    }
+    else { Write-Host "ERREUR : $($_.Exception.Message)" -ForegroundColor Red }   # module non chargé
     exit 1
 }
 finally {
