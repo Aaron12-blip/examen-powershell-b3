@@ -1,0 +1,13 @@
+# Identifiants (Export-Clixml)
+*.xml
+
+# Fichiers generes par l'outil
+Logs/
+Reports/
+*.log
+*.html
+
+# CSV de sortie (les CSV d'entree de Data/ sont conserves)
+*.csv
+!Data/employes.csv
+!Data/serveurs.csv
