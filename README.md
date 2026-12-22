@@ -17,6 +17,7 @@ Cet outil se lance depuis un poste Windows 11 **hors domaine**. Il fait trois ch
 | `config.json` | Paramètres : adresse du DC, domaine, chemins, seuil disque |
 | `Data/employes.csv` | Employés à créer |
 | `Data/serveurs.csv` | Serveurs à déclarer dans le DNS et à contrôler |
+| `Captures/` | Captures d'écran des tests |
 
 Les dossiers `Logs/` (journal) et `Reports/` (rapports) sont créés par l'outil et ne sont pas dans Git.
 
@@ -24,7 +25,7 @@ Les dossiers `Logs/` (journal) et `Reports/` (rapports) sont créés par l'outil
 
 Commandes à lancer une seule fois, dans **Windows PowerShell 5.1 en administrateur**, sur le poste Windows 11.
 
-**1. Outils RSAT** (modules ActiveDirectory et DnsServer, connexion Internet nécessaire) :
+**1. Outils RSAT** (modules ActiveDirectory et DnsServer, connexion Internet nécessaire, cela peut prendre plusieurs minutes) :
 
 ```powershell
 Add-WindowsCapability -Online -Name Rsat.ActiveDirectory.DS-LDS.Tools~~~~0.0.1.0
@@ -87,6 +88,34 @@ Le rapport `Audit_Agence_AAAAMMJJ_HHmm.csv` utilise le point-virgule et s'ouvre 
 | `ALERTE` | DNS incorrect, WinRM fermé, service arrêté ou espace libre sur C: sous le seuil |
 | `INJOIGNABLE` | Ni ping, ni WinRM |
 | `ERREUR` | Le contrôle n'a pas pu aller au bout (détail dans le journal) |
+
+## Tests réalisés
+
+Tests faits avec deux machines virtuelles : `DC01` (Windows Server 2022, domaine `lab.local`) et un poste Windows 11 hors domaine. Les serveurs `srv-agence-app` et `srv-agence-data` n'existent pas dans ce labo : ils apparaissent donc `INJOIGNABLE` dans l'audit.
+
+**1. Simulation avec `-WhatIf`** : rien n'est créé.
+
+![Simulation](Captures/01-simulation-whatif.png)
+
+**2. Première exécution** : création des OU, des comptes et des enregistrements DNS, puis audit.
+
+![Exécution complète](Captures/02-execution-complete.png)
+
+**3. Deuxième exécution** : tout existe déjà, rien n'est recréé.
+
+![Relance](Captures/03-relance-idempotence.png)
+
+**4. Vérification** dans Active Directory, le DNS et le rapport. `pwdLastSet = 0` signifie que le mot de passe doit être changé à la première connexion.
+
+![Vérification](Captures/04-verification-ad-dns-rapport.png)
+
+**5. Configuration incorrecte** : message clair et arrêt avec le code 1.
+
+![Erreurs](Captures/05-arret-sur-erreur.png)
+
+## Limite connue
+
+Deux employés qui ont la même initiale et le même nom donnent le même identifiant (`pnom`). Le second est alors considéré comme déjà existant et n'est pas créé : il faut le créer à la main.
 
 ## Sécurité
 
